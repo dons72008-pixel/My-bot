@@ -313,15 +313,15 @@ chart();
 
 // Trade tab: search and filters
 const markets = [];
-const add = (type, list) => list.forEach(([name, sym]) => markets.push({type, name, sym}));
+const add = (type, list) => list.forEach(([name, sym, feed]) => markets.push({type, name, sym, feed}));
 add('Crypto', ['BTC Bitcoin', 'ETH Ethereum', 'SOL Solana', 'BNB BNB', 'XRP XRP', 'DOGE Dogecoin'].map(x => {
   const [c, n] = x.split(' ');
   return [n + ' (' + c + ')', 'BINANCE:' + c + 'USDT'];
 }));
 add('Stocks', [['Apple', 'NASDAQ:AAPL'], ['Amazon', 'NASDAQ:AMZN'], ['Tesla', 'NASDAQ:TSLA'], ['Nvidia', 'NASDAQ:NVDA'], ['Microsoft', 'NASDAQ:MSFT']]);
-add('Forex', [['EUR / USD', 'FX:EURUSD'], ['GBP / USD', 'FX:GBPUSD'], ['USD / JPY', 'FX:USDJPY'], ['AUD / USD', 'FX:AUDUSD'], ['USD / INR', 'FX_IDC:USDINR']]);
-add('Commodities', [['Gold', 'OANDA:XAUUSD'], ['Silver', 'OANDA:XAGUSD'], ['US Oil', 'TVC:USOIL']]);
-add('Indices', [['S&P 500', 'FOREXCOM:SPXUSD'], ['Nasdaq 100', 'FOREXCOM:NSXUSD'], ['Dow Jones', 'FOREXCOM:DJI']]);
+add('Forex', [['EUR / USD', 'FX:EURUSD', 'EUR/USD'],['GBP / USD', 'FX:GBPUSD'], ['USD / JPY', 'FX:USDJPY'], ['AUD / USD', 'FX:AUDUSD'], ['USD / INR', 'FX_IDC:USDINR']]);
+add('Commodities', [['Gold', 'OANDA:XAUUSD', 'Gold'],['Silver', 'OANDA:XAGUSD'], ['US Oil', 'TVC:USOIL']]);
+add('Indices', [['S&P 500', 'FOREXCOM:SPXUSD', 'S&P 500'], ['Nasdaq Composite', 'NASDAQ:IXIC', 'Nasdaq'], ['Nasdaq 100', 'FOREXCOM:NSXUSD'], ['Dow Jones', 'FOREXCOM:DJI']]);
 
 let mine = {fav: [], recent: []}, filter = 'All', quotes = {};
 try { mine = Object.assign(mine, JSON.parse(localStorage.getItem('markets'))); } catch (e) {}
@@ -338,7 +338,8 @@ function showMarkets() {
     const row = document.createElement('div');
     row.className = 'm';
     const x = quotes[m.sym];
-    const price = x ? `<span style="color:${x.change < 0 ? '#f28b82' : '#81c995'}">$${x.price.toLocaleString('en-US', {maximumSignificantDigits: 6})} · ${x.change.toFixed(2)}%</span>`
+    const unit = m.type === 'Forex' || m.type === 'Indices' ? '' : '$';
+    const price = x ? `<span style="color:${x.change < 0 ? '#f28b82' : '#81c995'}">${unit}${x.price.toLocaleString('en-US', {maximumSignificantDigits: 6})} · ${x.change.toFixed(2)}%${x.label ? ' · ' + x.label : ''}</span>`
       : `<span class="muted">${m.type === 'Crypto' ? '...' : 'chart only'}</span>`;
     row.innerHTML = `<button aria-label="Favorite">${mine.fav.includes(m.sym) ? '★' : '☆'}</button><button class="name"><span>${m.name}</span>${price}</button>`;
     const [star, name] = row.children;
@@ -359,13 +360,32 @@ function showMarkets() {
 }
 
 async function loadPrices() {
+  let note = '';
   try {
     const syms = markets.filter(m => m.type === 'Crypto').map(m => m.sym.split(':')[1]);
     const r = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(syms)));
     if (!r.ok) throw Error();
     (await r.json()).forEach(t => quotes['BINANCE:' + t.symbol] = {price: +t.lastPrice, change: +t.priceChangePercent});
-    $('mNote').textContent = 'Crypto prices from Binance, updated when you open this tab.';
-  } catch (e) { $('mNote').textContent = 'Could not get crypto prices.'; }
+    note = 'Crypto prices from Binance, updated when you open this tab.';
+  } catch (e) { note = 'Could not get crypto prices.'; }
+  // Stocks, forex, gold and indices come from prices.json, saved by the GitHub Action every 15 minutes
+  try {
+    const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+    if (!r.ok) throw Error();
+    const f = await r.json();
+    const now = Date.now() / 1000;
+    markets.forEach(m => {
+      const d = m.feed && f.markets && f.markets[m.feed];
+      if (!d || !d.candles || !d.candles.length) return;
+      const c = d.candles, t = c[c.length - 1][0], last = c[c.length - 1][1];
+      const before = c.filter(x => x[0] <= t - 86400).pop() || c[0]; // about 24 hours earlier
+      quotes[m.sym] = {price: last, change: (last / before[1] - 1) * 100,
+        label: d.ok === false ? 'old data' : now - t > 10800 ? 'closed' : ''};
+    });
+    const mins = Math.round((now - f.updated) / 60);
+    note += ' Other prices (Yahoo Finance, via GitHub) updated ' + (mins < 1 ? 'just now' : mins + ' min ago') + '. Gold is the futures price.';
+  } catch (e) { note += ' Could not get stock, forex and index prices.'; }
+  $('mNote').textContent = note.trim();
   showMarkets();
 }
 
