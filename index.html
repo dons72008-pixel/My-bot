@@ -110,6 +110,19 @@ dialog{max-height:80vh}
   <div id="entries"></div>
 </main>
 
+<main id="check" hidden>
+  <section class="card">
+    <h2>Solana token safety</h2>
+    <div class="row"><input id="mint" placeholder="Paste mint address" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn" id="safe">Check</button></div>
+    <div id="safeOut" style="margin-top:10px"></div>
+  </section>
+  <section class="card">
+    <h2>Pick a market</h2>
+    <div class="tabs" id="checkList" style="flex-wrap:wrap"></div>
+  </section>
+  <div id="report"></div>
+</main>
+
 <main id="other" hidden><section class="card muted">Coming soon</section></main>
 
 <nav></nav>
@@ -152,7 +165,9 @@ const nav = document.querySelector('nav');
     btn.className = 'on';
     document.getElementById('title').textContent = name;
     document.getElementById('home').hidden = i !== 0;
-    document.getElementById('other').hidden = i !== 2 && i !== 3;
+    document.getElementById('other').hidden = i !== 2;
+    document.getElementById('check').hidden = i !== 3;
+    if (i === 3) runCheck();
     document.getElementById('journal').hidden = i !== 4;
     if (i === 4) showJournal();
     document.getElementById('trade').hidden = i !== 1;
@@ -438,6 +453,157 @@ $('restoreFile').onchange = async () => {
     keepBot(); save(); keep();
     location.reload();
   } catch (e) { $('backupNote').textContent = 'That file is not a My Bot backup. Nothing was changed.'; }
+};
+
+// Check tab: facts about one market's daily closes. Not buy or sell advice.
+const CHECK = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD'];
+let checkPick = 'BTC', checkAsked = 0;
+
+async function dailyCloses(m) {
+  if (CHECK.indexOf(m) < 6) {
+    const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=' + m + 'USDT&interval=1d&limit=1000');
+    if (!r.ok) throw Error();
+    return (await r.json()).slice(0, -1).map(k => +k[4]); // drop unfinished day
+  }
+  const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+  if (!r.ok) throw Error();
+  const d = (await r.json()).markets[m];
+  return d.daily.map(x => x[1]);
+}
+
+async function runCheck() {
+  const id = ++checkAsked, m = checkPick, n = st.pick;
+  $('checkList').innerHTML = '';
+  CHECK.forEach(x => {
+    const b = document.createElement('button');
+    b.className = x === m ? 'btn on' : 'btn';
+    b.style.flex = '1 0 28%';
+    b.textContent = x;
+    b.onclick = () => { checkPick = x; runCheck(); };
+    $('checkList').appendChild(b);
+  });
+  const card = (title, body) => `<section class="card"><h2>${title}</h2>${body}</section>`;
+  $('report').innerHTML = card(m, 'Checking...');
+  try {
+    const c = await dailyCloses(m);
+    if (id !== checkAsked) return;
+    const red = t => `<span style="color:#f28b82">${t}</span>`, green = t => `<span style="color:#81c995">${t}</span>`;
+    const price = v => v.toLocaleString('en-US', {maximumSignificantDigits: 6});
+    const sign = v => (v > 0 ? '+' : '') + v.toFixed(0) + '%';
+    const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+    const enough = c.length >= 500;
+    let html = card('Enough data?', (enough ? green('Yes') : red('No, treat the results with caution')) +
+      `<br><span class="muted">${c.length} finished days. I look for at least 500.</span>`);
+    if (c.length < n + 20) { $('report').innerHTML = html; return; }
+
+    const last = c[c.length - 1], avg = mean(c.slice(-n)), before = mean(c.slice(-n - 20, -20));
+    html += card('Trend', (last > avg ? green('Above') : red('Below')) + ` its ${n}-day average by ${Math.abs((last / avg - 1) * 100).toFixed(1)}%<br>` +
+      `The average is ${avg > before ? 'rising' : 'falling'} compared with 20 days ago.<br>` +
+      `<span class="muted">Last close ${price(last)}, average ${price(avg)}. Bot rule: ${last > avg ? 'hold' : 'stay in cash'}.</span>`);
+
+    const year = c.slice(CHECK.indexOf(m) < 6 ? -365 : -252);
+    let peak = year[0], worst = 0;
+    year.forEach(v => { peak = Math.max(peak, v); worst = Math.max(worst, 1 - v / peak); });
+    const moves = year.slice(1).map((v, i) => Math.abs(v / year[i] - 1));
+    html += card('Risk (past year)', `Biggest drop: ${(worst * 100).toFixed(0)}%<br>` +
+      `Now below the year's highest close by: ${((1 - last / Math.max(...year)) * 100).toFixed(0)}%<br>` +
+      `Typical move in one day: ${(mean(moves) * 100).toFixed(1)}%`);
+
+    if (c.length > 260) {
+      const r = test(c, n), hold = (last / c[199] * 0.999 - 1) * 100;
+      const few = r.wins + r.losses < 10;
+      html += card(`${n}-day rule on ${m}`, `Bot rule: ${sign(r.ret)}<br>Just buy and hold: ${sign(hold)}<br>` +
+        `Wins ${r.wins}, losses ${r.losses}, biggest drop ${r.drop.toFixed(0)}%<br>` +
+        (r.ret > hold ? green('The rule did better than holding.') : red('Holding did better than the rule.')) +
+        (few ? '<br>' + red('Fewer than 10 finished trades: too few to trust.') : '') +
+        `<br><span class="muted">Past test over ${c.length - 200} days, 0.1% fee each buy or sell. Not a promise.</span>`);
+    }
+
+    const mine_ = (data.trades || []).filter(t => (t.market || 'BTC') === m && t.result != null);
+    const lost = mine_.filter(t => t.result <= 0).length;
+    html += card('Your bot here', mine_.length ? `${mine_.length} finished paper trades, ${lost} lost.` : 'No finished paper trades yet.');
+    $('report').innerHTML = html;
+  } catch (e) { if (id === checkAsked) $('report').innerHTML = card(m, 'Could not get prices. Check your internet and tap the market again.'); }
+}
+
+// Token safety: read-only look-ups for one Solana mint. The limits are untested starting points.
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) { const e = Error(); e.status = r.status; throw e; }
+  return r.json();
+}
+// token names come from strangers, so never let them become page code
+const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const money = v => '$' + Math.round(v).toLocaleString('en-US');
+
+$('safe').onclick = async () => {
+  const mint = $('mint').value.trim(), out = $('safeOut');
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) { out.textContent = 'That does not look like a Solana mint address.'; return; }
+  $('safe').disabled = true;
+  out.textContent = 'Checking, about 10 seconds...';
+  const rows = [];
+  const add = (state, text) => rows.push({state, text}); // state: ok, bad, unknown
+  let token = null, pair = null;
+  try { token = (await getJson('https://api.jup.ag/tokens/v2/search?query=' + mint)).find(x => x.id === mint) || null; } catch (e) {}
+  try {
+    const pairs = (await getJson('https://api.dexscreener.com/token-pairs/v1/solana/' + mint)).filter(x => x.baseToken.address === mint);
+    pairs.sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0));
+    pair = pairs[0] || null;
+  } catch (e) {}
+
+  const born = Date.parse(token?.firstPool?.createdAt) || pair?.pairCreatedAt;
+  if (born) { const days = Math.floor((Date.now() - born) / 86400000); add(days >= 150 ? 'ok' : 'bad', `Age: ${days} days (want 150 or more)`); }
+  else add('unknown', 'Age');
+
+  const liq = token?.liquidity ?? pair?.liquidity?.usd, cap = token?.mcap ?? pair?.marketCap;
+  if (liq != null) add(liq >= 100000 ? 'ok' : 'bad', `Liquidity: ${money(liq)} (want $100,000 or more)`);
+  else add('unknown', 'Liquidity');
+  if (liq != null && cap > 0) add(liq / cap >= 0.05 ? 'ok' : 'bad', `Liquidity is ${(liq / cap * 100).toFixed(1)}% of market cap ${money(cap)} (want 5% or more)`);
+  else add('unknown', 'Liquidity compared with market cap');
+
+  const audit = token?.audit || {};
+  const flag = (v, good, bad, name) => v === true ? add('ok', good) : v === false ? add('bad', bad) : add('unknown', name);
+  flag(audit.mintAuthorityDisabled, 'No more coins can be created', 'Mintable: more coins can be created', 'Mintable');
+  flag(audit.freezeAuthorityDisabled, 'Holders cannot be frozen', 'The creator can freeze your coins', 'Freeze control');
+  const top = audit.topHoldersPercentage;
+  if (top != null) add(top <= 30 ? 'ok' : 'bad', `Top holders own ${top.toFixed(1)}% (want 30% or less)`);
+  else add('unknown', 'Top holders');
+  if (audit.isSus) add('bad', 'Jupiter has flagged this token as suspicious');
+
+  // smooth chart: real markets zig-zag, a near-straight climb can be one hand pushing the price
+  try {
+    if (!pair) throw Error();
+    const k = (await getJson('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + pair.pairAddress + '/ohlcv/hour?limit=168&token=' + mint))
+      .data.attributes.ohlcv_list.slice().sort((a, b) => a[0] - b[0]);
+    if (k.length < 24) throw Error();
+    const red = k.filter(x => x[4] < x[1]).length / k.length;
+    const up = k[k.length - 1][4] > k[0][1] * 1.2;
+    add(up && red < 0.25 ? 'bad' : 'ok', `Chart: ${(red * 100).toFixed(0)}% of the last ${k.length} hourly candles were red` + (up && red < 0.25 ? ' while price climbed (unnaturally smooth)' : ''));
+  } catch (e) { add('unknown', 'Smooth chart'); }
+
+  // can it be sold? ask for a price only, nothing is bought, sold or signed
+  const px = token?.usdPrice || +pair?.priceUsd;
+  if (px > 0 && token?.decimals != null) {
+    await wait(2500); // the free service allows one request every 2 seconds
+    try {
+      const amount = BigInt(Math.round(10 / px)) * 10n ** BigInt(token.decimals) || 10n ** BigInt(token.decimals);
+      const q = await getJson(`https://api.jup.ag/swap/v2/order?inputMint=${mint}&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=${amount}`);
+      if (!(+q.outAmount > 0)) add('bad', 'No sell price found for about $10 worth');
+      else if (q.priceImpact == null) add('ok', 'A sell price exists');
+      else add(q.priceImpact > -10 ? 'ok' : 'bad', `Sell price exists. Selling about $10 moves the price ${Math.abs(q.priceImpact).toFixed(2)}%`);
+    } catch (e) { add(e.status === 400 ? 'bad' : 'unknown', e.status === 400 ? 'No sell price found for about $10 worth' : 'Sell price'); }
+  } else add('unknown', 'Sell price');
+
+  const bad = rows.filter(r => r.state === 'bad').length, unknown = rows.filter(r => r.state === 'unknown').length;
+  const verdict = bad ? ['SKIP', '#f28b82', `${bad} check(s) failed.`]
+    : unknown ? ['NOT SURE', '#fdd663', `${unknown} check(s) could not run, so treat it as unsafe.`]
+    : ['PASSED', '#81c995', 'It passed these checks. That does not make it safe.'];
+  const mark = {ok: '<span style="color:#81c995">✓</span> ', bad: '<span style="color:#f28b82">✗</span> ', unknown: '<span style="color:#fdd663">?</span> Could not check: '};
+  out.innerHTML = (token || pair ? `<b>${esc(token?.symbol || pair.baseToken.symbol)}</b><br>` : '') +
+    `<div style="font-size:24px;font-weight:600;color:${verdict[1]}">${verdict[0]}</div><div class="muted">${verdict[2]}</div><br>` +
+    rows.map(r => mark[r.state] + r.text).join('<br>');
+  $('safe').disabled = false;
 };
 
 $('no').onclick = () => $('pop').close();
