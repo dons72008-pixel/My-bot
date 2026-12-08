@@ -94,6 +94,22 @@ dialog{max-height:80vh}
   <section class="card" id="view" hidden><h2 id="vName"></h2><iframe id="vChart" title="Market chart"></iframe></section>
 </main>
 
+<main id="journal" hidden>
+  <section class="card">
+    <h2>Your note</h2>
+    <textarea id="noteText" rows="3" placeholder="What did you notice today?" style="width:100%;box-sizing:border-box;background:#202124;color:#e8eaed;border:1px solid #5f6368;border-radius:8px;padding:10px;font:inherit"></textarea>
+    <button class="btn" id="noteSave">Save note</button>
+  </section>
+  <section class="card">
+    <h2>Backup</h2>
+    <div class="muted">Saves your trades, balances, notes, strategies and favourites to a file in Downloads.</div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="backup">Save backup</button><button class="btn" id="restore">Restore backup</button></div>
+    <input id="restoreFile" type="file" accept=".json,application/json" hidden>
+    <div class="muted" id="backupNote"></div>
+  </section>
+  <div id="entries"></div>
+</main>
+
 <main id="other" hidden><section class="card muted">Coming soon</section></main>
 
 <nav></nav>
@@ -136,7 +152,9 @@ const nav = document.querySelector('nav');
     btn.className = 'on';
     document.getElementById('title').textContent = name;
     document.getElementById('home').hidden = i !== 0;
-    document.getElementById('other').hidden = i < 2;
+    document.getElementById('other').hidden = i !== 2 && i !== 3;
+    document.getElementById('journal').hidden = i !== 4;
+    if (i === 4) showJournal();
     document.getElementById('trade').hidden = i !== 1;
     if (i === 1) loadPrices();
   };
@@ -230,7 +248,8 @@ async function botCheck() {
           a.coins = a.spent * 0.999 / price;
           a.entry = price;
           a.cash = 0;
-          data.trades.push({time, market: m, side: 'BUY', price});
+          data.trades.push({time, at: Date.now(), market: m, side: 'BUY', price,
+            why: `Last daily close ${num(m, last)} was above the ${n}-day average ${num(m, avg)}.`});
         } else if (x.open && a.coins && last < avg) {
           a.cash = a.coins * price * 0.999;
           const result = a.cash - a.spent;
@@ -238,9 +257,11 @@ async function botCheck() {
           if (!data.balances.length) data.balances.push(1000);
           data.balances.push(data.balances[data.balances.length - 1] + result);
           a.coins = 0;
-          data.trades.push({time, market: m, side: 'SELL', price, result});
+          data.trades.push({time, at: Date.now(), market: m, side: 'SELL', price, result,
+            why: `Last daily close ${num(m, last)} fell below the ${n}-day average ${num(m, avg)}.`});
           showResults();
         }
+        if (!document.getElementById('journal').hidden) showJournal();
         notes[m] = (x.open ? '' : 'Market closed or price is old, so no trade now. ') +
           (a.coins ? 'Holding. ' : 'Waiting in cash. ') +
           `Last daily close ${num(m, last)} vs ${n}-day average ${num(m, avg)}. Checked ${time}.`;
@@ -260,6 +281,57 @@ document.getElementById('power').onclick = () => {
   botCheck();
 };
 showBot();
+
+// Journal: the bot's trades with reasons, plus your notes, newest first
+function showJournal() {
+  const box = document.getElementById('entries');
+  const all = [...(data.trades || []).map(t => ({...t, trade: true})), ...(data.notes || [])]
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
+  box.innerHTML = all.length ? '' : '<section class="card muted">Nothing yet. The bot writes here when it buys or sells.</section>';
+  all.forEach(e => {
+    const card = document.createElement('section');
+    card.className = 'card';
+    const line = (text, cls) => {
+      const d = document.createElement('div');
+      d.textContent = text;
+      d.className = cls || '';
+      d.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere';
+      card.appendChild(d);
+      return d;
+    };
+    if (e.trade) {
+      const m = e.market || 'BTC';
+      line('Bot · ' + e.time, 'muted');
+      line(`${e.side} ${m} at ${num(m, e.price)}`).style.fontWeight = '600';
+      if (e.why) line(e.why, 'muted');
+      if (e.result != null) line((e.result > 0 ? 'Win +' : 'Loss -') + usd(Math.abs(e.result))).style.color = e.result > 0 ? '#81c995' : '#f28b82';
+    } else {
+      line('You · ' + e.time, 'muted');
+      line(e.text);
+      const del = document.createElement('button');
+      del.className = 'btn';
+      del.textContent = 'Delete';
+      del.style.marginTop = '8px';
+      del.onclick = () => {
+        if (!confirm('Delete this note?')) return;
+        data.notes = data.notes.filter(x => x !== data.notes.find(y => y.at === e.at));
+        keepBot();
+        showJournal();
+      };
+      card.appendChild(del);
+    }
+    box.appendChild(card);
+  });
+}
+document.getElementById('noteSave').onclick = () => {
+  const text = document.getElementById('noteText').value.trim();
+  if (!text) return;
+  const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  data.notes = [...(data.notes || []), {at: Date.now(), time, text}];
+  document.getElementById('noteText').value = '';
+  keepBot();
+  showJournal();
+};
 
 // Strategies: hold while the daily close is above its N-day average.
 let st = {list: [150, 50], pick: 150};
@@ -324,6 +396,49 @@ async function open(n) {
     $('yes').disabled = false;
   } catch (e) { $('popBody').textContent = 'Could not get prices. Check your internet and try again.'; }
 }
+
+// Backup: save everything to a file, or load it back
+$('backup').onclick = () => {
+  const file = new Blob([JSON.stringify({app: 'my-bot', botData: data, strategies: st, markets: mine})], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = 'mybot-backup-' + new Date().toLocaleDateString('en-CA') + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  $('backupNote').textContent = 'Backup saved to Downloads: ' + a.download;
+};
+
+// Only accept a file that looks like our own backup (no hidden web code inside)
+function goodBackup(b) {
+  const plain = (v, k) => {
+    if (v === null || typeof v === 'boolean' || typeof v === 'number') return true;
+    if (typeof v === 'string') return k === 'text' || !/[<>]/.test(v);
+    return Object.entries(v).every(([key, x]) => plain(x, Array.isArray(v) ? k : key));
+  };
+  const nums = x => Array.isArray(x) && x.every(Number.isFinite);
+  const d = b && b.botData, t = b && b.strategies;
+  return b.app === 'my-bot' && d && t && b.markets
+    && nums(d.balances) && Number.isFinite(d.wins) && Number.isFinite(d.losses)
+    && nums(t.list) && Number.isFinite(t.pick)
+    && Array.isArray(b.markets.fav) && Array.isArray(b.markets.recent)
+    && (d.trades || []).every(x => Number.isFinite(x.price) && (x.result == null || Number.isFinite(x.result)))
+    && Object.values(d.acct || {}).every(x => Number.isFinite(x.cash) && Number.isFinite(x.coins))
+    && plain(b);
+}
+$('restore').onclick = () => $('restoreFile').click();
+$('restoreFile').onchange = async () => {
+  const f = $('restoreFile').files[0];
+  $('restoreFile').value = '';
+  if (!f) return;
+  try {
+    const b = JSON.parse(await f.text());
+    if (!goodBackup(b)) throw Error();
+    if (!confirm('Replace everything in the app with this backup?')) return;
+    data = b.botData; st = b.strategies; mine = b.markets;
+    keepBot(); save(); keep();
+    location.reload();
+  } catch (e) { $('backupNote').textContent = 'That file is not a My Bot backup. Nothing was changed.'; }
+};
 
 $('no').onclick = () => $('pop').close();
 $('yes').onclick = () => { st.pick = chosen; save(); draw(); $('pop').close(); botCheck(); };
