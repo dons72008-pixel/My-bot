@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#202124">
+<meta name="color-scheme" content="dark">
+<title>My Bot</title>
+<style>
+body{margin:0;background:#202124;color:#e8eaed;font-family:system-ui,sans-serif;padding:16px 16px 90px}
+h1{font-size:22px;margin:0 0 14px}
+h2{font-size:16px;margin:0 0 10px}
+.card{background:#292a2d;border-radius:14px;padding:14px;margin-bottom:12px}
+.muted{color:#9aa0a6;font-size:13px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+svg{width:100%;height:auto;display:block}
+#pie{width:90px;height:90px;border-radius:50%;background:#3c4043;flex:none}
+nav{position:fixed;left:0;right:0;bottom:0;background:#292a2d;display:flex}
+nav button{flex:1;background:none;border:0;color:#9aa0a6;padding:18px 0;font-size:13px}
+nav button.on{color:#8ab4f8;font-weight:600}
+.btn{background:#3c4043;color:#e8eaed;border:0;border-radius:8px;padding:10px 14px;font-size:14px}
+#list .btn{display:block;width:100%;text-align:left;margin-bottom:8px}
+input{flex:1;min-width:0;background:#202124;color:#e8eaed;border:1px solid #5f6368;border-radius:8px;padding:10px}
+dialog{background:#292a2d;color:#e8eaed;border:1px solid #5f6368;border-radius:14px;width:80%}
+dialog .row{margin-top:14px}
+.tabs{display:flex;gap:8px;margin:10px 0}
+.tabs .btn{flex:1}
+.tabs .btn.on{background:#8ab4f8;color:#202124}
+.btn:disabled{opacity:.4}
+iframe{width:100%;height:380px;border:0;border-radius:8px;background:#202124}
+dialog{max-height:80vh}
+#filters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+#filters .btn{padding:7px 11px;font-size:13px}
+#filters .btn.on{background:#8ab4f8;color:#202124}
+#markets{max-height:360px;overflow:auto}
+.m{display:flex;align-items:center;border-bottom:1px solid #3c4043}
+.m button{background:none;border:0;color:#e8eaed;padding:11px 6px;font-size:14px}
+.m .name{flex:1;text-align:left;display:flex;justify-content:space-between;gap:8px}
+</style>
+</head>
+<body>
+<h1 id="title">Home</h1>
+
+<main id="home">
+  <section class="card">
+    <div class="row"><h2>Bot status</h2><span class="muted" id="status">● Off</span></div>
+    <div class="muted">Training progress (fake money, finished trades in all markets)</div>
+    <svg id="line" viewBox="0 0 300 120"></svg>
+    <div class="muted" id="lineNote"></div>
+  </section>
+
+  <section class="card">
+    <h2>Learning</h2>
+    <div class="row">
+      <div id="pie"></div>
+      <div id="stats" class="muted" style="flex:1"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Strategy</h2>
+    <div id="list"></div>
+    <div class="row"><input id="len" type="number" inputmode="numeric" placeholder="Average length in days, e.g. 50"><button class="btn" id="add">Add</button></div>
+  </section>
+  <dialog id="pop"><h2 id="popName"></h2><div id="popBody"></div>
+    <div class="row"><button class="btn" id="no">Cancel</button><button class="btn" id="yes">Confirm</button></div></dialog>
+  <section class="card">
+    <h2>Current asset</h2>
+    <div class="muted">Bot's strategy test uses BTC. The choice below only changes the chart.</div>
+    <div class="tabs" id="assets"><button class="btn" data-a="BTC">BTC</button><button class="btn" data-a="SOL">SOL</button><button class="btn" data-a="AAPL">Apple stock</button></div>
+    <div class="tabs"><button class="btn" id="tv">TradingView</button><button class="btn" id="dex">DEX Screener</button></div>
+    <div class="muted" id="chartNote"></div>
+    <iframe id="chart" title="Price chart"></iframe>
+  </section>
+</main>
+
+<main id="trade" hidden>
+  <section class="card">
+    <div class="row"><h2>Paper bot</h2><button class="btn" id="power"></button></div>
+    <div class="tabs" id="botMarkets" style="flex-wrap:wrap"></div>
+    <div class="muted" id="cashLabel"></div>
+    <div id="cash" style="font-size:28px;font-weight:600"></div>
+    <div class="muted" id="botNote"></div>
+  </section>
+  <section class="card"><h2>Trade history</h2><div id="history" class="muted"></div></section>
+  <section class="card">
+    <input id="q" type="search" placeholder="Search markets..." style="width:100%;box-sizing:border-box">
+    <div id="filters"></div>
+    <div id="markets"></div>
+    <div class="muted" id="mNote"></div>
+  </section>
+  <section class="card" id="view" hidden><h2 id="vName"></h2><iframe id="vChart" title="Market chart"></iframe></section>
+</main>
+
+<main id="other" hidden><section class="card muted">Coming soon</section></main>
+
+<nav></nav>
+
+<script>
+// Real results only. Empty until the paper bot starts trading.
+let data = {balances: [], wins: 0, losses: 0};
+try { data = Object.assign(data, JSON.parse(localStorage.getItem('botData'))); } catch (e) {}
+
+function showResults() {
+const line = document.getElementById('line');
+const b = data.balances;
+if (b.length > 1) {
+  const min = Math.min(...b), range = (Math.max(...b) - min) || 1;
+  const pts = b.map((v, i) => (i / (b.length - 1) * 290 + 5) + ',' + (110 - (v - min) / range * 100)).join(' ');
+  line.innerHTML = `<polyline points="${pts}" fill="none" stroke="#8ab4f8" stroke-width="2"/>`;
+} else {
+  line.innerHTML = '<line x1="5" y1="60" x2="295" y2="60" stroke="#5f6368" stroke-dasharray="5"/>';
+  document.getElementById('lineNote').textContent = 'No trades yet';
+}
+
+const total = data.wins + data.losses;
+if (total) {
+  const p = data.wins / total * 100;
+  document.getElementById('pie').style.background = `conic-gradient(#81c995 ${p}%, #f28b82 0)`;
+}
+document.getElementById('stats').innerHTML =
+  `Trades: ${total}<br>Wins (green): ${data.wins}<br>Losses (red): ${data.losses}`;
+if (b.length > 1) document.getElementById('lineNote').textContent = '';
+}
+showResults();
+
+const nav = document.querySelector('nav');
+['Home', 'Trade', 'Charts', 'Check', 'Journal'].forEach((name, i) => {
+  const btn = document.createElement('button');
+  btn.textContent = name;
+  if (!i) btn.className = 'on';
+  btn.onclick = () => {
+    nav.querySelectorAll('button').forEach(x => x.className = '');
+    btn.className = 'on';
+    document.getElementById('title').textContent = name;
+    document.getElementById('home').hidden = i !== 0;
+    document.getElementById('other').hidden = i < 2;
+    document.getElementById('trade').hidden = i !== 1;
+    if (i === 1) loadPrices();
+  };
+  nav.appendChild(btn);
+});
+
+// Paper bot: one switch, a separate $1,000 fake account for each market
+const BOT = ['BTC', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD'];
+data.acct = data.acct || {};
+if (!data.acct.BTC) // carry over the old BTC-only account
+  data.acct.BTC = {cash: data.cash ?? 1000, coins: data.coins || 0, spent: data.spent, entry: data.entry, price: data.price};
+const acct = m => data.acct[m] || (data.acct[m] = {cash: 1000, coins: 0});
+const notes = {};
+let view = 'BTC';
+
+function num(m, v) {
+  const d = m === 'EUR/USD' ? 5 : 2;
+  return v.toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+}
+function usd(v) { return '$' + v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+const keepBot = () => { try { localStorage.setItem('botData', JSON.stringify(data)); } catch (e) {} };
+
+function showBot() {
+  document.getElementById('power').textContent = data.on ? 'ON' : 'OFF';
+  document.getElementById('power').style.cssText = data.on ? 'background:#81c995;color:#202124' : '';
+  document.getElementById('status').textContent = data.on ? '● On' : '● Off';
+  document.getElementById('status').style.color = data.on ? '#81c995' : '';
+  const box = document.getElementById('botMarkets');
+  box.innerHTML = '';
+  BOT.forEach(m => {
+    const b = document.createElement('button');
+    b.className = m === view ? 'btn on' : 'btn';
+    b.textContent = (acct(m).coins ? '● ' : '') + m;
+    b.onclick = () => { view = m; showBot(); };
+    box.appendChild(b);
+  });
+  const a = acct(view);
+  document.getElementById('cashLabel').textContent = view + ' fake money balance';
+  document.getElementById('cash').textContent = usd(a.cash + (a.coins ? a.coins * (a.price || a.entry) : 0));
+  document.getElementById('botNote').textContent = data.on ? (notes[view] || 'Checking...') : 'Bot is off. It will not buy or sell.';
+  document.getElementById('history').innerHTML = (data.trades || []).slice().reverse()
+    .map(t => `${t.time} · <b>${t.side}</b> ${t.market || 'BTC'} at ${num(t.market || 'BTC', t.price)}${t.result == null ? '' : ' · ' + (t.result < 0 ? '-' : '+') + usd(Math.abs(t.result))}`)
+    .join('<br>') || 'No trades yet';
+}
+
+// Daily closes and the price now for one market
+async function marketData(m, n, feed) {
+  if (m === 'BTC') {
+    const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=' + (n + 1));
+    if (!r.ok) throw Error();
+    const k = (await r.json()).map(x => +x[4]);
+    const price = k.pop(); // unfinished day = price now
+    return {closes: k, price, open: true};
+  }
+  const d = feed && feed.markets && feed.markets[m];
+  if (!d || !d.daily || !d.candles || !d.candles.length) throw Error();
+  const [t, price] = d.candles[d.candles.length - 1];
+  const now = Date.now() / 1000;
+  // trade only on a fresh price: not when the market is shut or the feed is late
+  const open = d.ok !== false && now - t < 5400 && now - d.daily[d.daily.length - 1][0] < 10 * 86400;
+  return {closes: d.daily.map(x => x[1]), price, open};
+}
+
+// One check: hold a market while its last finished daily close is above the average
+let checking = false, again = false;
+async function botCheck() {
+  if (!data.on) return;
+  if (checking) { again = true; return; }
+  checking = true;
+  try {
+    const n = st.pick;
+    let feed = null;
+    try {
+      const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+      if (r.ok) feed = await r.json();
+    } catch (e) {}
+    for (const m of BOT) {
+      try {
+        const x = await marketData(m, n, feed);
+        if (!data.on || n !== st.pick) break;
+        if (x.closes.length < n) throw Error();
+        const k = x.closes.slice(-n), price = x.price;
+        const last = k[k.length - 1];
+        const avg = k.reduce((a, v) => a + v, 0) / n;
+        const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+        const a = acct(m);
+        a.price = price;
+        data.trades = data.trades || [];
+        if (x.open && !a.coins && last > avg) {
+          a.spent = a.cash;
+          a.coins = a.spent * 0.999 / price;
+          a.entry = price;
+          a.cash = 0;
+          data.trades.push({time, market: m, side: 'BUY', price});
+        } else if (x.open && a.coins && last < avg) {
+          a.cash = a.coins * price * 0.999;
+          const result = a.cash - a.spent;
+          result > 0 ? data.wins++ : data.losses++;
+          if (!data.balances.length) data.balances.push(1000);
+          data.balances.push(data.balances[data.balances.length - 1] + result);
+          a.coins = 0;
+          data.trades.push({time, market: m, side: 'SELL', price, result});
+          showResults();
+        }
+        notes[m] = (x.open ? '' : 'Market closed or price is old, so no trade now. ') +
+          (a.coins ? 'Holding. ' : 'Waiting in cash. ') +
+          `Last daily close ${num(m, last)} vs ${n}-day average ${num(m, avg)}. Checked ${time}.`;
+      } catch (e) { notes[m] = 'Could not get prices. Will try again.'; }
+    }
+    keepBot();
+    showBot();
+  } finally {
+    checking = false;
+    if (again) { again = false; botCheck(); }
+  }
+}
+document.getElementById('power').onclick = () => {
+  data.on = !data.on;
+  keepBot();
+  showBot();
+  botCheck();
+};
+showBot();
+
+// Strategies: hold while the daily close is above its N-day average.
+let st = {list: [150, 50], pick: 150};
+try { st = Object.assign(st, JSON.parse(localStorage.getItem('strategies'))); } catch (e) {}
+const save = () => { try { localStorage.setItem('strategies', JSON.stringify(st)); } catch (e) {} };
+const $ = id => document.getElementById(id);
+let prices, chosen;
+
+async function getPrices() {
+  if (prices) return prices;
+  const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000');
+  if (!r.ok) throw Error();
+  return prices = (await r.json()).slice(0, -1).map(k => +k[4]); // drop unfinished day
+}
+
+function test(c, n) {
+  let buy = 0, money = 1, peak = 1, drop = 0, wins = 0, losses = 0, sum = 0;
+  for (let i = 0; i < c.length; i++) {
+    sum += c[i] - (i >= n ? c[i - n] : 0);
+    if (i < 200) continue; // same test days for every strategy
+    let avg = 0;
+    for (let j = i - n + 1; j <= i; j++) avg += c[j] / n;
+    if (buy) {
+      const now = money * c[i] / buy * 0.999;
+      peak = Math.max(peak, now);
+      drop = Math.max(drop, 1 - now / peak);
+      if (c[i] < avg) { c[i] / buy * 0.998 > 1 ? wins++ : losses++; money = now; buy = 0; }
+    } else if (c[i] > avg) { buy = c[i]; money *= 0.999; }
+  }
+  const end = buy ? money * c[c.length - 1] / buy : money;
+  const done = wins + losses;
+  return {wins, losses, rate: done ? wins / done * 100 : 0, ret: (end - 1) * 100, drop: drop * 100};
+}
+
+function draw() {
+  $('list').innerHTML = '';
+  st.list.forEach(n => {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = (n === st.pick ? '✓ ' : '') + n + '-day average';
+    b.onclick = () => open(n);
+    $('list').appendChild(b);
+  });
+}
+
+async function open(n) {
+  chosen = n;
+  $('popName').textContent = n + '-day average';
+  $('popBody').textContent = 'Testing on BTC...';
+  $('yes').disabled = true;
+  $('pop').showModal();
+  try {
+    const c = await getPrices();
+    if (chosen !== n) return;
+    const r = test(c, n);
+    const others = st.list.filter(x => x !== n).map(x => x + '-day: ' + test(c, x).rate.toFixed(0) + '%').join('<br>');
+    $('popBody').innerHTML = `Win rate: ${r.rate.toFixed(0)}%<br>Wins: ${r.wins} · Losses: ${r.losses}<br>
+      Total return: ${r.ret.toFixed(0)}%<br>
+      Just buy and hold BTC: ${((c[c.length - 1] / c[199] * 0.999 - 1) * 100).toFixed(0)}%<br>Biggest drop: ${r.drop.toFixed(0)}%<br><br>
+      <b>Other win rates</b><br>${others || 'None yet'}<br><br>
+      <span class="muted">Past BTC test over ${c.length - 200} days, 0.1% fee each trade side. Not a promise of future results.</span>`;
+    $('yes').disabled = false;
+  } catch (e) { $('popBody').textContent = 'Could not get prices. Check your internet and try again.'; }
+}
+
+$('no').onclick = () => $('pop').close();
+$('yes').onclick = () => { st.pick = chosen; save(); draw(); $('pop').close(); botCheck(); };
+$('add').onclick = () => {
+  const n = Math.round(+$('len').value);
+  if (n >= 5 && n <= 200 && !st.list.includes(n)) { st.list.push(n); save(); draw(); $('len').value = ''; }
+  else alert('Enter a new number from 5 to 200');
+};
+draw();
+botCheck();
+setInterval(botCheck, 60000);
+
+// Chart switch
+const tokens = {BTC: ['ethereum', '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599'], SOL: ['solana', 'So11111111111111111111111111111111111111112']};
+let asset = 'BTC', source = 'tv', asked = 0;
+async function chart() {
+  const id = ++asked, t = tokens[asset];
+  if (!t) source = 'tv';
+  document.querySelectorAll('#assets .btn').forEach(b => b.classList.toggle('on', b.dataset.a === asset));
+  $('tv').classList.toggle('on', source === 'tv');
+  $('dex').classList.toggle('on', source === 'dex');
+  $('dex').disabled = !t;
+  $('chartNote').textContent = t ? '' : 'Stocks: chart only, on TradingView.';
+  if (source === 'tv') {
+    const sym = asset === 'AAPL' ? 'NASDAQ:AAPL' : 'BINANCE:' + asset + 'USDT';
+    $('chart').src = 'https://s.tradingview.com/widgetembed/?symbol=' + encodeURIComponent(sym) + '&interval=D&theme=dark';
+    return;
+  }
+  $('chart').src = 'about:blank';
+  $('chartNote').textContent = 'Loading...';
+  try {
+    const r = await fetch('https://api.dexscreener.com/token-pairs/v1/' + t[0] + '/' + t[1]);
+    const pairs = (await r.json()).filter(x => x.baseToken.address === t[1]);
+    pairs.sort((a, b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0));
+    if (id !== asked) return;
+    $('chart').src = 'https://dexscreener.com/' + t[0] + '/' + pairs[0].pairAddress + '?embed=1&theme=dark&info=0&trades=0';
+    $('chartNote').textContent = 'DEX Screener shows wrapped ' + asset + ' (' + pairs[0].baseToken.symbol + ') on ' + t[0] + '.';
+  } catch (e) { if (id === asked) $('chartNote').textContent = 'Could not load DEX Screener.'; }
+}
+document.querySelectorAll('#assets .btn').forEach(b => b.onclick = () => { asset = b.dataset.a; chart(); });
+$('tv').onclick = () => { source = 'tv'; chart(); };
+$('dex').onclick = () => { source = 'dex'; chart(); };
+chart();
+
+// Trade tab: search and filters
+const markets = [];
+const add = (type, list) => list.forEach(([name, sym, feed]) => markets.push({type, name, sym, feed}));
+add('Crypto', ['BTC Bitcoin', 'ETH Ethereum', 'SOL Solana', 'BNB BNB', 'XRP XRP', 'DOGE Dogecoin'].map(x => {
+  const [c, n] = x.split(' ');
+  return [n + ' (' + c + ')', 'BINANCE:' + c + 'USDT'];
+}));
+add('Stocks', [['Apple', 'NASDAQ:AAPL'], ['Amazon', 'NASDAQ:AMZN'], ['Tesla', 'NASDAQ:TSLA'], ['Nvidia', 'NASDAQ:NVDA'], ['Microsoft', 'NASDAQ:MSFT']]);
+add('Forex', [['EUR / USD', 'FX:EURUSD', 'EUR/USD'],['GBP / USD', 'FX:GBPUSD'], ['USD / JPY', 'FX:USDJPY'], ['AUD / USD', 'FX:AUDUSD'], ['USD / INR', 'FX_IDC:USDINR']]);
+add('Commodities', [['Gold', 'OANDA:XAUUSD', 'Gold'],['Silver', 'OANDA:XAGUSD'], ['US Oil', 'TVC:USOIL']]);
+add('Indices', [['S&P 500', 'FOREXCOM:SPXUSD', 'S&P 500'], ['Nasdaq Composite', 'NASDAQ:IXIC', 'Nasdaq'], ['Nasdaq 100', 'FOREXCOM:NSXUSD'], ['Dow Jones', 'FOREXCOM:DJI']]);
+
+let mine = {fav: [], recent: []}, filter = 'All', quotes = {};
+try { mine = Object.assign(mine, JSON.parse(localStorage.getItem('markets'))); } catch (e) {}
+const keep = () => { try { localStorage.setItem('markets', JSON.stringify(mine)); } catch (e) {} };
+
+function showMarkets() {
+  const q = $('q').value.trim().toLowerCase();
+  let list = markets.filter(m =>
+    (filter === 'All' || filter === m.type || (filter === 'Favorites' && mine.fav.includes(m.sym)) || (filter === 'Recent' && mine.recent.includes(m.sym)))
+    && (m.name + ' ' + m.sym).toLowerCase().includes(q));
+  if (filter === 'Recent') list.sort((a, b) => mine.recent.indexOf(a.sym) - mine.recent.indexOf(b.sym));
+  $('markets').innerHTML = list.length ? '' : '<p class="muted">Nothing here yet</p>';
+  list.forEach(m => {
+    const row = document.createElement('div');
+    row.className = 'm';
+    const x = quotes[m.sym];
+    const unit = m.type === 'Forex' || m.type === 'Indices' ? '' : '$';
+    const price = x ? `<span style="color:${x.change < 0 ? '#f28b82' : '#81c995'}">${unit}${x.price.toLocaleString('en-US', {maximumSignificantDigits: 6})} · ${x.change.toFixed(2)}%${x.label ? ' · ' + x.label : ''}</span>`
+      : `<span class="muted">${m.type === 'Crypto' ? '...' : 'chart only'}</span>`;
+    row.innerHTML = `<button aria-label="Favorite">${mine.fav.includes(m.sym) ? '★' : '☆'}</button><button class="name"><span>${m.name}</span>${price}</button>`;
+    const [star, name] = row.children;
+    star.onclick = () => {
+      mine.fav = mine.fav.includes(m.sym) ? mine.fav.filter(s => s !== m.sym) : [...mine.fav, m.sym];
+      keep(); showMarkets();
+    };
+    name.onclick = () => {
+      mine.recent = [m.sym, ...mine.recent.filter(s => s !== m.sym)].slice(0, 6);
+      keep(); showMarkets();
+      $('view').hidden = false;
+      $('vName').textContent = m.name;
+      $('vChart').src = 'https://s.tradingview.com/widgetembed/?symbol=' + encodeURIComponent(m.sym) + '&interval=D&theme=dark';
+      $('view').scrollIntoView({behavior: 'smooth'});
+    };
+    $('markets').appendChild(row);
+  });
+}
+
+async function loadPrices() {
+  let note = '';
+  try {
+    const syms = markets.filter(m => m.type === 'Crypto').map(m => m.sym.split(':')[1]);
+    const r = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr?symbols=' + encodeURIComponent(JSON.stringify(syms)));
+    if (!r.ok) throw Error();
+    (await r.json()).forEach(t => quotes['BINANCE:' + t.symbol] = {price: +t.lastPrice, change: +t.priceChangePercent});
+    note = 'Crypto prices from Binance, updated when you open this tab.';
+  } catch (e) { note = 'Could not get crypto prices.'; }
+  // Stocks, forex, gold and indices come from prices.json, saved by the GitHub Action every 15 minutes
+  try {
+    const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+    if (!r.ok) throw Error();
+    const f = await r.json();
+    const now = Date.now() / 1000;
+    markets.forEach(m => {
+      const d = m.feed && f.markets && f.markets[m.feed];
+      if (!d || !d.candles || !d.candles.length) return;
+      const c = d.candles, t = c[c.length - 1][0], last = c[c.length - 1][1];
+      const before = c.filter(x => x[0] <= t - 86400).pop() || c[0]; // about 24 hours earlier
+      quotes[m.sym] = {price: last, change: (last / before[1] - 1) * 100,
+        label: d.ok === false ? 'old data' : now - t > 10800 ? 'closed' : ''};
+    });
+    const mins = Math.round((now - f.updated) / 60);
+    note += ' Other prices (Yahoo Finance, via GitHub) updated ' + (mins < 1 ? 'just now' : mins + ' min ago') + '. Gold is the futures price.';
+  } catch (e) { note += ' Could not get stock, forex and index prices.'; }
+  $('mNote').textContent = note.trim();
+  showMarkets();
+}
+
+['All', 'Favorites', 'Recent', 'Crypto', 'Stocks', 'Forex', 'Commodities', 'Indices'].forEach(f => {
+  const b = document.createElement('button');
+  b.className = f === 'All' ? 'btn on' : 'btn';
+  b.textContent = f;
+  b.onclick = () => {
+    filter = f;
+    $('filters').querySelectorAll('.btn').forEach(x => x.classList.toggle('on', x === b));
+    showMarkets();
+  };
+  $('filters').appendChild(b);
+});
+$('q').oninput = showMarkets;
+showMarkets();
+</script>
+</body>
+</html>
