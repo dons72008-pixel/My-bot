@@ -44,7 +44,7 @@ dialog{max-height:80vh}
 <main id="home">
   <section class="card">
     <div class="row"><h2>Bot status</h2><span class="muted" id="status">● Off</span></div>
-    <div class="muted">Training progress (fake money balance)</div>
+    <div class="muted">Training progress (fake money, finished trades in all markets)</div>
     <svg id="line" viewBox="0 0 300 120"></svg>
     <div class="muted" id="lineNote"></div>
   </section>
@@ -77,7 +77,8 @@ dialog{max-height:80vh}
 <main id="trade" hidden>
   <section class="card">
     <div class="row"><h2>Paper bot</h2><button class="btn" id="power"></button></div>
-    <div class="muted">Fake money balance</div>
+    <div class="tabs" id="botMarkets" style="flex-wrap:wrap"></div>
+    <div class="muted" id="cashLabel"></div>
     <div id="cash" style="font-size:28px;font-weight:600"></div>
     <div class="muted" id="botNote"></div>
   </section>
@@ -140,66 +141,120 @@ const nav = document.querySelector('nav');
   nav.appendChild(btn);
 });
 
-// Paper bot switch and fake balance
+// Paper bot: one switch, a separate $1,000 fake account for each market
+const BOT = ['BTC', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD'];
+data.acct = data.acct || {};
+if (!data.acct.BTC) // carry over the old BTC-only account
+  data.acct.BTC = {cash: data.cash ?? 1000, coins: data.coins || 0, spent: data.spent, entry: data.entry, price: data.price};
+const acct = m => data.acct[m] || (data.acct[m] = {cash: 1000, coins: 0});
+const notes = {};
+let view = 'BTC';
+
+function num(m, v) {
+  const d = m === 'EUR/USD' ? 5 : 2;
+  return v.toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+}
+function usd(v) { return '$' + v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
+const keepBot = () => { try { localStorage.setItem('botData', JSON.stringify(data)); } catch (e) {} };
+
 function showBot() {
   document.getElementById('power').textContent = data.on ? 'ON' : 'OFF';
   document.getElementById('power').style.cssText = data.on ? 'background:#81c995;color:#202124' : '';
   document.getElementById('status').textContent = data.on ? '● On' : '● Off';
   document.getElementById('status').style.color = data.on ? '#81c995' : '';
-  const held = data.coins ? data.coins * (data.price || data.entry) : 0;
-  document.getElementById('cash').textContent = usd((data.cash ?? 1000) + held);
+  const box = document.getElementById('botMarkets');
+  box.innerHTML = '';
+  BOT.forEach(m => {
+    const b = document.createElement('button');
+    b.className = m === view ? 'btn on' : 'btn';
+    b.textContent = (acct(m).coins ? '● ' : '') + m;
+    b.onclick = () => { view = m; showBot(); };
+    box.appendChild(b);
+  });
+  const a = acct(view);
+  document.getElementById('cashLabel').textContent = view + ' fake money balance';
+  document.getElementById('cash').textContent = usd(a.cash + (a.coins ? a.coins * (a.price || a.entry) : 0));
+  document.getElementById('botNote').textContent = data.on ? (notes[view] || 'Checking...') : 'Bot is off. It will not buy or sell.';
   document.getElementById('history').innerHTML = (data.trades || []).slice().reverse()
-    .map(t => `${t.time} · <b>${t.side}</b> BTC at ${usd(t.price)}${t.result == null ? '' : ' · ' + (t.result < 0 ? '-' : '+') + usd(Math.abs(t.result))}`)
+    .map(t => `${t.time} · <b>${t.side}</b> ${t.market || 'BTC'} at ${num(t.market || 'BTC', t.price)}${t.result == null ? '' : ' · ' + (t.result < 0 ? '-' : '+') + usd(Math.abs(t.result))}`)
     .join('<br>') || 'No trades yet';
 }
-function usd(v) { return '$' + v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
-const keepBot = () => { try { localStorage.setItem('botData', JSON.stringify(data)); } catch (e) {} };
 
-// One check: hold BTC while the last finished daily close is above the average
-let checking = false;
-async function botCheck() {
-  if (!data.on || checking) return;
-  checking = true;
-  const note = document.getElementById('botNote');
-  try {
-    const n = st.pick;
+// Daily closes and the price now for one market
+async function marketData(m, n, feed) {
+  if (m === 'BTC') {
     const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=' + (n + 1));
     if (!r.ok) throw Error();
     const k = (await r.json()).map(x => +x[4]);
-    if (!data.on || n !== st.pick || k.length <= n) return;
     const price = k.pop(); // unfinished day = price now
-    const last = k[k.length - 1];
-    const avg = k.reduce((a, v) => a + v, 0) / n;
-    const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
-    data.price = price;
-    data.trades = data.trades || [];
-    if (!data.coins && last > avg) {
-      data.spent = data.cash ?? 1000;
-      data.coins = data.spent * 0.999 / price;
-      data.entry = price;
-      data.cash = 0;
-      data.trades.push({time, side: 'BUY', price});
-    } else if (data.coins && last < avg) {
-      data.cash = data.coins * price * 0.999;
-      const result = data.cash - data.spent;
-      result > 0 ? data.wins++ : data.losses++;
-      if (!data.balances.length) data.balances.push(1000);
-      data.balances.push(data.cash);
-      data.coins = 0;
-      data.trades.push({time, side: 'SELL', price, result});
-      showResults();
+    return {closes: k, price, open: true};
+  }
+  const d = feed && feed.markets && feed.markets[m];
+  if (!d || !d.daily || !d.candles || !d.candles.length) throw Error();
+  const [t, price] = d.candles[d.candles.length - 1];
+  const now = Date.now() / 1000;
+  // trade only on a fresh price: not when the market is shut or the feed is late
+  const open = d.ok !== false && now - t < 5400 && now - d.daily[d.daily.length - 1][0] < 10 * 86400;
+  return {closes: d.daily.map(x => x[1]), price, open};
+}
+
+// One check: hold a market while its last finished daily close is above the average
+let checking = false, again = false;
+async function botCheck() {
+  if (!data.on) return;
+  if (checking) { again = true; return; }
+  checking = true;
+  try {
+    const n = st.pick;
+    let feed = null;
+    try {
+      const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+      if (r.ok) feed = await r.json();
+    } catch (e) {}
+    for (const m of BOT) {
+      try {
+        const x = await marketData(m, n, feed);
+        if (!data.on || n !== st.pick) break;
+        if (x.closes.length < n) throw Error();
+        const k = x.closes.slice(-n), price = x.price;
+        const last = k[k.length - 1];
+        const avg = k.reduce((a, v) => a + v, 0) / n;
+        const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+        const a = acct(m);
+        a.price = price;
+        data.trades = data.trades || [];
+        if (x.open && !a.coins && last > avg) {
+          a.spent = a.cash;
+          a.coins = a.spent * 0.999 / price;
+          a.entry = price;
+          a.cash = 0;
+          data.trades.push({time, market: m, side: 'BUY', price});
+        } else if (x.open && a.coins && last < avg) {
+          a.cash = a.coins * price * 0.999;
+          const result = a.cash - a.spent;
+          result > 0 ? data.wins++ : data.losses++;
+          if (!data.balances.length) data.balances.push(1000);
+          data.balances.push(data.balances[data.balances.length - 1] + result);
+          a.coins = 0;
+          data.trades.push({time, market: m, side: 'SELL', price, result});
+          showResults();
+        }
+        notes[m] = (x.open ? '' : 'Market closed or price is old, so no trade now. ') +
+          (a.coins ? 'Holding. ' : 'Waiting in cash. ') +
+          `Last daily close ${num(m, last)} vs ${n}-day average ${num(m, avg)}. Checked ${time}.`;
+      } catch (e) { notes[m] = 'Could not get prices. Will try again.'; }
     }
-    note.textContent = (data.coins ? 'Holding BTC. ' : 'Waiting in cash. ') + `Last daily close ${usd(last)} vs ${n}-day average ${usd(avg)}. Checked ${time}.`;
     keepBot();
     showBot();
-  } catch (e) { note.textContent = 'Could not get prices. Will try again.'; }
-  finally { checking = false; }
+  } finally {
+    checking = false;
+    if (again) { again = false; botCheck(); }
+  }
 }
 document.getElementById('power').onclick = () => {
   data.on = !data.on;
   keepBot();
   showBot();
-  document.getElementById('botNote').textContent = data.on ? 'Checking...' : 'Bot is off. It will not buy or sell.';
   botCheck();
 };
 showBot();
