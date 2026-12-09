@@ -15,7 +15,7 @@ MARKETS = {
 
 OUT = "prices.json"
 KEEP = 400  # max recent candles saved per market
-KEEP_DAYS = 1000  # max finished daily closes saved per market
+KEEP_DAYS = 1000  # max finished daily candles saved per market
 
 
 def fetch(symbol, interval="15m", span="5d"):
@@ -29,10 +29,18 @@ def fetch(symbol, interval="15m", span="5d"):
         data = json.load(r)
     res = data["chart"]["result"][0]
     times = res["timestamp"]
-    closes = res["indicators"]["quote"][0]["close"]
-    candles = [[t, round(c, 5)] for t, c in zip(times, closes) if c is not None]
+    quote = res["indicators"]["quote"][0]
     if interval != "1d":
+        candles = [[t, round(c, 5)] for t, c in zip(times, quote["close"]) if c is not None]
         return candles[-KEEP:]
+
+    # daily rows: time, close, open, high, low (candle shapes need all of them)
+    rows = zip(times, quote["close"], quote["open"], quote["high"], quote["low"])
+    candles = [
+        [row[0]] + [round(v, 5) for v in row[1:]]
+        for row in rows
+        if None not in row
+    ]
     # drop today's bar: the day is not finished, so it is not a real close yet
     offset = res.get("meta", {}).get("gmtoffset", 0)
     today = (int(time.time()) + offset) // 86400
@@ -67,7 +75,7 @@ def main():
                 markets[name] = dict(old[name], ok=False)  # keep old data
         time.sleep(1)
 
-        # daily history, used by the bot's average strategies
+        # daily history, used by the bot's strategies and candle shapes
         if name not in markets:
             continue
         try:
@@ -75,7 +83,7 @@ def main():
             if not daily:
                 raise ValueError("no data")
             markets[name]["daily"] = daily
-            print("OK  ", name, "daily closes:", len(daily))
+            print("OK  ", name, "daily candles:", len(daily))
         except Exception as e:
             print("FAIL", name, "daily", e)
             if "daily" in old.get(name, {}):
