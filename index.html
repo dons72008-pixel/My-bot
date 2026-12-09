@@ -123,7 +123,10 @@ dialog{max-height:80vh}
   <div id="report"></div>
 </main>
 
-<main id="other" hidden><section class="card muted">Coming soon</section></main>
+<main id="charts" hidden>
+  <select id="cPick" aria-label="Market" style="width:100%;background:#292a2d;color:#e8eaed;border:1px solid #5f6368;border-radius:8px;padding:12px;font-size:16px;margin-bottom:10px"></select>
+  <iframe id="cFrame" title="Full chart" style="height:calc(100vh - 210px);height:calc(100dvh - 210px);min-height:320px"></iframe>
+</main>
 
 <nav></nav>
 
@@ -165,7 +168,8 @@ const nav = document.querySelector('nav');
     btn.className = 'on';
     document.getElementById('title').textContent = name;
     document.getElementById('home').hidden = i !== 0;
-    document.getElementById('other').hidden = i !== 2;
+    document.getElementById('charts').hidden = i !== 2;
+    if (i === 2) openCharts();
     document.getElementById('check').hidden = i !== 3;
     if (i === 3) runCheck();
     document.getElementById('journal').hidden = i !== 4;
@@ -813,6 +817,26 @@ async function loadPrices() {
   $('filters').appendChild(b);
 });
 $('q').oninput = showMarkets;
+
+// Charts tab: one big TradingView chart, remembers the last market picked
+function openCharts() {
+  const pick = $('cPick');
+  if (pick.options.length) return;
+  const groups = {};
+  markets.forEach(m => {
+    if (!groups[m.type]) { groups[m.type] = document.createElement('optgroup'); groups[m.type].label = m.type; pick.appendChild(groups[m.type]); }
+    groups[m.type].appendChild(new Option(m.name, m.sym));
+  });
+  let last = null;
+  try { last = localStorage.getItem('chartPick'); } catch (e) {}
+  if (markets.some(m => m.sym === last)) pick.value = last;
+  const show = () => {
+    $('cFrame').src = 'https://s.tradingview.com/widgetembed/?symbol=' + encodeURIComponent(pick.value) + '&interval=D&theme=dark';
+    try { localStorage.setItem('chartPick', pick.value); } catch (e) {}
+  };
+  pick.onchange = show;
+  show();
+}
 showMarkets();
 </script>
 </body>
