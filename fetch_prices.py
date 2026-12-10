@@ -11,6 +11,9 @@ MARKETS = {
     "S&P 500": "^GSPC",
     "Gold": "GC=F",
     "EUR/USD": "EURUSD=X",
+    "USD/INR": "INR=X",
+    "Apple": "AAPL",
+    "Tesla": "TSLA",
 }
 
 OUT = "prices.json"

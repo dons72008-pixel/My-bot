@@ -84,6 +84,13 @@ dialog{max-height:80vh}
     <div id="cash" style="font-size:28px;font-weight:600"></div>
     <div class="muted" id="botNote"></div>
   </section>
+  <section class="card">
+    <h2 id="meTitle">Your trades</h2>
+    <div id="meCash" style="font-size:28px;font-weight:600"></div>
+    <div class="muted" id="meState"></div>
+    <div class="tabs"><button class="btn" id="buy">Buy</button><button class="btn" id="sell">Sell</button></div>
+    <div class="muted" id="meNote"></div>
+  </section>
   <section class="card"><h2>Trade history</h2><div id="history" class="muted"></div></section>
   <section class="card">
     <input id="q" type="search" placeholder="Search markets..." style="width:100%;box-sizing:border-box">
@@ -175,22 +182,27 @@ const nav = document.querySelector('nav');
     document.getElementById('journal').hidden = i !== 4;
     if (i === 4) showJournal();
     document.getElementById('trade').hidden = i !== 1;
-    if (i === 1) loadPrices();
+    if (i === 1) { loadPrices(); refreshHeld(); }
   };
   nav.appendChild(btn);
 });
 
 // Paper bot: one switch, a separate $1,000 fake account for each market
-const BOT = ['BTC', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD'];
+const BOT = ['BTC', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD', 'USD/INR', 'Apple', 'Tesla'];
 data.acct = data.acct || {};
 if (!data.acct.BTC) // carry over the old BTC-only account
   data.acct.BTC = {cash: data.cash ?? 1000, coins: data.coins || 0, spent: data.spent, entry: data.entry, price: data.price};
 const acct = m => data.acct[m] || (data.acct[m] = {cash: 1000, coins: 0});
+// Your own fake accounts, kept apart from the bot's so you can compare
+data.me = data.me || {};
+const mineAcct = m => data.me[m] || (data.me[m] = {cash: 1000, coins: 0});
+const worth = a => a.cash + (a.coins ? a.coins * (a.price || a.entry) : 0);
 const notes = {};
+let meMsg = '';
 let view = 'BTC';
 
 function num(m, v) {
-  const d = m === 'EUR/USD' ? 5 : 2;
+  const d = m === 'EUR/USD' ? 5 : m === 'USD/INR' ? 4 : 2;
   return v.toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
 }
 function usd(v) { return '$' + v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
@@ -207,15 +219,24 @@ function showBot() {
     const b = document.createElement('button');
     b.className = m === view ? 'btn on' : 'btn';
     b.textContent = (acct(m).coins ? '● ' : '') + m;
-    b.onclick = () => { view = m; showBot(); };
+    b.onclick = () => { view = m; meMsg = ''; showBot(); };
     box.appendChild(b);
   });
   const a = acct(view);
   document.getElementById('cashLabel').textContent = view + ' fake money balance';
-  document.getElementById('cash').textContent = usd(a.cash + (a.coins ? a.coins * (a.price || a.entry) : 0));
+  document.getElementById('cash').textContent = usd(worth(a));
   document.getElementById('botNote').textContent = data.on ? (notes[view] || 'Checking...') : 'Bot is off. It will not buy or sell.';
-  document.getElementById('history').innerHTML = (data.trades || []).slice().reverse()
-    .map(t => `${t.time} · <b>${t.side}</b> ${t.market || 'BTC'} at ${num(t.market || 'BTC', t.price)}${t.result == null ? '' : ' · ' + (t.result < 0 ? '-' : '+') + usd(Math.abs(t.result))}`)
+  const me = mineAcct(view);
+  document.getElementById('meTitle').textContent = 'Your trades: ' + view;
+  document.getElementById('meCash').textContent = usd(worth(me));
+  document.getElementById('meState').textContent = (me.coins ? `Holding, bought at ${num(view, me.entry)}.` : 'In cash.') +
+    ` You ${usd(worth(me))} vs bot ${usd(worth(a))}.`;
+  document.getElementById('buy').disabled = !!me.coins;
+  document.getElementById('sell').disabled = !me.coins;
+  document.getElementById('meNote').textContent = meMsg || 'Buy uses all your fake cash for this market. Sell closes it. 0.1% fee each side, same as the bot.';
+  document.getElementById('history').innerHTML = [...(data.trades || []), ...(data.myTrades || [])]
+    .sort((x, y) => (y.at || 0) - (x.at || 0))
+    .map(t => `${t.time} · ${t.who || 'Bot'} · <b>${t.side}</b> ${t.market || 'BTC'} at ${num(t.market || 'BTC', t.price)}${t.result == null ? '' : ' · ' + (t.result < 0 ? '-' : '+') + usd(Math.abs(t.result))}`)
     .join('<br>') || 'No trades yet';
 }
 
@@ -237,6 +258,69 @@ async function marketData(m, n, feed) {
   return {closes: d.daily.map(x => x[1]), price, open};
 }
 
+async function getFeed() {
+  try {
+    const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
+    if (r.ok) return await r.json();
+  } catch (e) {}
+  return null;
+}
+
+// Manual Buy / Sell with fake money, at the latest price
+let trading = false;
+async function myTrade(side) {
+  if (trading) return;
+  trading = true;
+  const m = view;
+  meMsg = 'Getting the price...';
+  showBot();
+  try {
+    const x = await marketData(m, 1, m === 'BTC' ? null : await getFeed());
+    const a = mineAcct(m);
+    if (!x.open) meMsg = m + ' is closed or the price is old, so no trade.';
+    else if ((side === 'BUY') === !!a.coins) meMsg = '';
+    else if (!confirm(`${side} ${m} at ${num(m, x.price)} with fake money?`)) meMsg = '';
+    else {
+      const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+      const t = {time, at: Date.now(), who: 'You', market: m, side, price: x.price};
+      a.price = x.price;
+      if (side === 'BUY') {
+        a.spent = a.cash;
+        a.coins = a.spent * 0.999 / x.price;
+        a.entry = x.price;
+        a.cash = 0;
+      } else {
+        a.cash = a.coins * x.price * 0.999;
+        a.coins = 0;
+        t.result = a.cash - a.spent;
+      }
+      data.myTrades = [...(data.myTrades || []), t];
+      keepBot();
+      meMsg = `Done: ${side} at ${num(m, x.price)}.`;
+    }
+  } catch (e) { meMsg = 'Could not get the price. Try again.'; }
+  trading = false;
+  showBot();
+}
+document.getElementById('buy').onclick = () => myTrade('BUY');
+document.getElementById('sell').onclick = () => myTrade('SELL');
+
+// Keep the value of what you and the bot hold up to date, even with the bot off
+async function refreshHeld() {
+  const held = BOT.filter(m => (data.me[m] || {}).coins || (data.acct[m] || {}).coins);
+  if (!held.length) return;
+  const feed = await getFeed();
+  for (const m of held) {
+    try {
+      const {price} = await marketData(m, 1, feed);
+      if (mineAcct(m).coins) mineAcct(m).price = price;
+      if (acct(m).coins) acct(m).price = price;
+    } catch (e) {}
+  }
+  keepBot();
+  showBot();
+}
+
 // One check: hold a market while its last finished daily close is above the average
 let checking = false, again = false;
 async function botCheck() {
@@ -245,11 +329,7 @@ async function botCheck() {
   checking = true;
   try {
     const n = st.pick;
-    let feed = null;
-    try {
-      const r = await fetch('prices.json?t=' + Date.now(), {cache: 'no-store'});
-      if (r.ok) feed = await r.json();
-    } catch (e) {}
+    const feed = await getFeed();
     for (const m of BOT) {
       try {
         const x = await marketData(m, n, feed);
@@ -304,7 +384,7 @@ showBot();
 // Journal: the bot's trades with reasons, plus your notes, newest first
 function showJournal() {
   const box = document.getElementById('entries');
-  const all = [...(data.trades || []).map(t => ({...t, trade: true})), ...(data.notes || [])]
+  const all = [...[...(data.trades || []), ...(data.myTrades || [])].map(t => ({...t, trade: true})), ...(data.notes || [])]
     .sort((a, b) => (b.at || 0) - (a.at || 0));
   box.innerHTML = all.length ? '' : '<section class="card muted">Nothing yet. The bot writes here when it buys or sells.</section>';
   all.forEach(e => {
@@ -320,7 +400,7 @@ function showJournal() {
     };
     if (e.trade) {
       const m = e.market || 'BTC';
-      line('Bot · ' + e.time, 'muted');
+      line((e.who || 'Bot') + ' · ' + e.time, 'muted');
       line(`${e.side} ${m} at ${num(m, e.price)}`).style.fontWeight = '600';
       if (e.why) line(e.why, 'muted');
       if (e.result != null) line((e.result > 0 ? 'Win +' : 'Loss -') + usd(Math.abs(e.result))).style.color = e.result > 0 ? '#81c995' : '#f28b82';
@@ -441,6 +521,8 @@ function goodBackup(b) {
     && nums(t.list) && Number.isFinite(t.pick)
     && Array.isArray(b.markets.fav) && Array.isArray(b.markets.recent)
     && (d.trades || []).every(x => Number.isFinite(x.price) && (x.result == null || Number.isFinite(x.result)))
+    && (d.myTrades || []).every(x => Number.isFinite(x.price) && (x.result == null || Number.isFinite(x.result)))
+    && Object.values(d.me || {}).every(x => Number.isFinite(x.cash) && Number.isFinite(x.coins))
     && Object.values(d.acct || {}).every(x => Number.isFinite(x.cash) && Number.isFinite(x.coins))
     && plain(b);
 }
@@ -460,7 +542,7 @@ $('restoreFile').onchange = async () => {
 };
 
 // Check tab: facts about one market's daily closes. Not buy or sell advice.
-const CHECK = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD'];
+const CHECK = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'Nasdaq', 'S&P 500', 'Gold', 'EUR/USD', 'USD/INR', 'Apple', 'Tesla'];
 let checkPick = 'BTC', checkAsked = 0;
 
 async function dailyCandles(m) { // rows: [time, open, high, low, close]
@@ -693,7 +775,8 @@ $('add').onclick = () => {
 };
 draw();
 botCheck();
-setInterval(botCheck, 60000);
+refreshHeld();
+setInterval(() => { botCheck(); refreshHeld(); }, 60000);
 
 // Chart switch
 const tokens = {BTC: ['ethereum', '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599'], SOL: ['solana', 'So11111111111111111111111111111111111111112']};
@@ -734,8 +817,8 @@ add('Crypto', ['BTC Bitcoin', 'ETH Ethereum', 'SOL Solana', 'BNB BNB', 'XRP XRP'
   const [c, n] = x.split(' ');
   return [n + ' (' + c + ')', 'BINANCE:' + c + 'USDT'];
 }));
-add('Stocks', [['Apple', 'NASDAQ:AAPL'], ['Amazon', 'NASDAQ:AMZN'], ['Tesla', 'NASDAQ:TSLA'], ['Nvidia', 'NASDAQ:NVDA'], ['Microsoft', 'NASDAQ:MSFT']]);
-add('Forex', [['EUR / USD', 'FX:EURUSD', 'EUR/USD'],['GBP / USD', 'FX:GBPUSD'], ['USD / JPY', 'FX:USDJPY'], ['AUD / USD', 'FX:AUDUSD'], ['USD / INR', 'FX_IDC:USDINR']]);
+add('Stocks', [['Apple', 'NASDAQ:AAPL', 'Apple'], ['Amazon', 'NASDAQ:AMZN'], ['Tesla', 'NASDAQ:TSLA', 'Tesla'], ['Nvidia', 'NASDAQ:NVDA'], ['Microsoft', 'NASDAQ:MSFT']]);
+add('Forex', [['EUR / USD', 'FX:EURUSD', 'EUR/USD'],['GBP / USD', 'FX:GBPUSD'], ['USD / JPY', 'FX:USDJPY'], ['AUD / USD', 'FX:AUDUSD'], ['USD / INR', 'FX_IDC:USDINR', 'USD/INR']]);
 add('Commodities', [['Gold', 'OANDA:XAUUSD', 'Gold'],['Silver', 'OANDA:XAGUSD'], ['US Oil', 'TVC:USOIL']]);
 add('Indices', [['S&P 500', 'FOREXCOM:SPXUSD', 'S&P 500'], ['Nasdaq Composite', 'NASDAQ:IXIC', 'Nasdaq'], ['Nasdaq 100', 'FOREXCOM:NSXUSD'], ['Dow Jones', 'FOREXCOM:DJI']]);
 
