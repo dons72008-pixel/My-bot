@@ -294,9 +294,9 @@ function showBot() {
 }
 
 // Daily closes and the price now for one market
-async function marketData(m, n, feed) {
+async function marketData(m, n, feed, fast) {
   if (m === 'BTC') {
-    const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=' + (n + 1));
+    const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=' + (fast ? '15m' : '1d') + '&limit=' + (n + 1));
     if (!r.ok) throw Error();
     const k = (await r.json()).map(x => +x[4]);
     const price = k.pop(); // unfinished day = price now
@@ -308,7 +308,7 @@ async function marketData(m, n, feed) {
   const now = Date.now() / 1000;
   // trade only on a fresh price: not when the market is shut or the feed is late
   const open = d.ok !== false && now - t < 5400 && now - d.daily[d.daily.length - 1][0] < 10 * 86400;
-  return {closes: d.daily.map(x => x[1]), price, open};
+  return {closes: fast ? d.candles.slice(0, -1).map(x => x[1]) : d.daily.map(x => x[1]), price, open};
 }
 
 async function getFeed() {
@@ -374,35 +374,77 @@ async function refreshHeld() {
   showBot();
 }
 
-// One check: hold a market while its last finished daily close is above the average
+// Strategies. A number means "hold while the daily close is above its N-day average".
+const EXTRA = {
+  daily: {name: 'Daily trader (15-minute)', need: 40, fast: true, text: 'Made for trades every day. Buys when the average of the last 10 quarter-hours is above the average of the last 40. Sells when it drops below. More trades also means more fees.'},
+  quickdip: {name: 'Daily dip buyer (15-minute)', need: 15, fast: true, text: 'Made for trades every day. Buys after a short fall (15-minute RSI under 35). Sells after the bounce (RSI over 55).'},
+  quickbreak: {name: 'Daily breakout (15-minute)', need: 21, fast: true, text: 'Made for trades every day. Buys when the price beats the highest of the last 20 quarter-hours. Sells under the lowest of the last 10.'},
+  cross: {name: '10/30-day crossover', need: 30, text: 'Buys when the 10-day average is above the 30-day average. Sells when it drops below.'},
+  breakout: {name: '20-day breakout', need: 21, text: 'Buys when the close beats the highest close of the 20 days before. Sells under the lowest of the last 10.'},
+  momentum: {name: '30-day momentum', need: 31, text: 'Holds while the close is higher than it was 30 days ago.'},
+  dip: {name: 'Dip buyer (RSI)', need: 15, text: 'Buys after a sharp fall (RSI under 30). Sells after the bounce (RSI over 55). It can keep holding through a long fall.'}
+};
+const label = id => EXTRA[id] ? EXTRA[id].name : id + '-day average';
+const need = id => EXTRA[id] ? EXTRA[id].need : id;
+
+// What a strategy says after the last close in c
+function signal(c, id, m) {
+  const last = c[c.length - 1], mean = n => c.slice(-n).reduce((a, v) => a + v, 0) / n;
+  const f = v => m ? num(m, v) : v.toFixed(2);
+  if (id === 'daily') {
+    const a = mean(10), b = mean(40);
+    return {buy: a > b, sell: a < b, why: `Short 15-minute average ${f(a)} vs long ${f(b)}.`};
+  }
+  if (id === 'cross') {
+    const a = mean(10), b = mean(30);
+    return {buy: a > b, sell: a < b, why: `10-day average ${f(a)} vs 30-day average ${f(b)}.`};
+  }
+  if (id === 'breakout' || id === 'quickbreak') {
+    const high = Math.max(...c.slice(-21, -1)), low = Math.min(...c.slice(-11, -1));
+    return {buy: last > high, sell: last < low, why: `Last ${id === 'quickbreak' ? '15-minute' : 'daily'} close ${f(last)}. Buys above ${f(high)}, sells below ${f(low)}.`};
+  }
+  if (id === 'momentum') {
+    const old = c[c.length - 31];
+    return {buy: last > old, sell: last < old, why: `Last daily close ${f(last)} vs ${f(old)} thirty days earlier.`};
+  }
+  if (id === 'dip' || id === 'quickdip') {
+    const low = id === 'dip' ? 30 : 35;
+    let up = 0, down = 0;
+    for (let i = c.length - 14; i < c.length; i++) { const d = c[i] - c[i - 1]; d > 0 ? up += d : down -= d; }
+    const rsi = up + down ? 100 * up / (up + down) : 50;
+    return {buy: rsi < low, sell: rsi > 55, why: `RSI is ${rsi.toFixed(0)}. Buys under ${low}, sells over 55.`};
+  }
+  const avg = mean(id);
+  return {buy: last > avg, sell: last < avg, why: `Last daily close ${f(last)} vs ${id}-day average ${f(avg)}.`};
+}
+
+// One check of every market with the selected strategy
 let checking = false, again = false;
 async function botCheck() {
   if (!data.on) return;
   if (checking) { again = true; return; }
   checking = true;
   try {
-    const n = st.pick;
+    const id = st.pick, n = need(id);
     const feed = await getFeed();
     for (const m of BOT) {
       try {
-        const x = await marketData(m, n, feed);
-        if (!data.on || n !== st.pick) break;
+        const x = await marketData(m, n, feed, (EXTRA[id] || {}).fast);
+        if (!data.on || id !== st.pick) break;
         if (x.closes.length < n) throw Error();
-        const k = x.closes.slice(-n), price = x.price;
-        const last = k[k.length - 1];
-        const avg = k.reduce((a, v) => a + v, 0) / n;
+        const price = x.price, s = signal(x.closes, id, m);
         const time = new Date().toLocaleString('en-IN', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
         const a = acct(m);
         a.price = price;
         data.trades = data.trades || [];
-        if (x.open && !a.coins && last > avg) {
+        if (x.open && !a.coins && s.buy) {
           a.spent = a.cash;
           a.coins = a.spent * 0.999 / price;
           a.entry = price;
           a.cash = 0;
           data.trades.push({time, at: Date.now(), market: m, side: 'BUY', price,
-            why: `Last daily close ${num(m, last)} was above the ${n}-day average ${num(m, avg)}.`});
-        } else if (x.open && a.coins && last < avg) {
+            why: `${label(id)}: ${s.why}`});
+        } else if (x.open && a.coins && s.sell) {
           a.cash = a.coins * price * 0.999;
           const result = a.cash - a.spent;
           result > 0 ? data.wins++ : data.losses++;
@@ -410,13 +452,13 @@ async function botCheck() {
           data.balances.push(data.balances[data.balances.length - 1] + result);
           a.coins = 0;
           data.trades.push({time, at: Date.now(), market: m, side: 'SELL', price, result,
-            why: `Last daily close ${num(m, last)} fell below the ${n}-day average ${num(m, avg)}.`});
+            why: `${label(id)}: ${s.why}`});
           showResults();
         }
         if (!document.getElementById('journal').hidden) showJournal();
         notes[m] = (x.open ? '' : 'Market closed or price is old, so no trade now. ') +
           (a.coins ? 'Holding. ' : 'Waiting in cash. ') +
-          `Last daily close ${num(m, last)} vs ${n}-day average ${num(m, avg)}. Checked ${time}.`;
+          `${s.why} Checked ${time}.`;
       } catch (e) { notes[m] = 'Could not get prices. Will try again.'; }
     }
     keepBot();
@@ -526,30 +568,30 @@ document.getElementById('noteSave').onclick = () => {
 // Strategies: hold while the daily close is above its N-day average.
 let st = {list: [150, 50], pick: 150};
 try { st = Object.assign(st, JSON.parse(localStorage.getItem('strategies'))); } catch (e) {}
+// add the new strategies once, keeping the ones already saved
+Object.keys(EXTRA).forEach(k => { if (!st.list.includes(k)) st.list.push(k); });
 const save = () => { try { localStorage.setItem('strategies', JSON.stringify(st)); } catch (e) {} };
 const $ = id => document.getElementById(id);
-let prices, chosen;
+let chosen;
+const history = {};
 
-async function getPrices() {
-  if (prices) return prices;
-  const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000');
+async function getPrices(step) {
+  if (history[step]) return history[step];
+  const r = await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=' + step + '&limit=1000');
   if (!r.ok) throw Error();
-  return prices = (await r.json()).slice(0, -1).map(k => +k[4]); // drop unfinished day
+  return history[step] = (await r.json()).slice(0, -1).map(k => +k[4]); // drop unfinished candle
 }
 
-function test(c, n) {
-  let buy = 0, money = 1, peak = 1, drop = 0, wins = 0, losses = 0, sum = 0;
-  for (let i = 0; i < c.length; i++) {
-    sum += c[i] - (i >= n ? c[i - n] : 0);
-    if (i < 200) continue; // same test days for every strategy
-    let avg = 0;
-    for (let j = i - n + 1; j <= i; j++) avg += c[j] / n;
+function test(c, id) {
+  let buy = 0, money = 1, peak = 1, drop = 0, wins = 0, losses = 0;
+  for (let i = 200; i < c.length; i++) { // same test days for every strategy
+    const x = signal(c.slice(i - 200, i + 1), id);
     if (buy) {
       const now = money * c[i] / buy * 0.999;
       peak = Math.max(peak, now);
       drop = Math.max(drop, 1 - now / peak);
-      if (c[i] < avg) { c[i] / buy * 0.998 > 1 ? wins++ : losses++; money = now; buy = 0; }
-    } else if (c[i] > avg) { buy = c[i]; money *= 0.999; }
+      if (x.sell) { c[i] / buy * 0.998 > 1 ? wins++ : losses++; money = now; buy = 0; }
+    } else if (x.buy) { buy = c[i]; money *= 0.999; }
   }
   const end = buy ? money * c[c.length - 1] / buy : money;
   const done = wins + losses;
@@ -561,7 +603,7 @@ function draw() {
   st.list.forEach(n => {
     const b = document.createElement('button');
     b.className = 'btn';
-    b.textContent = (n === st.pick ? '✓ ' : '') + n + '-day average';
+    b.textContent = (n === st.pick ? '✓ ' : '') + label(n);
     b.onclick = () => open(n);
     $('list').appendChild(b);
   });
@@ -569,20 +611,20 @@ function draw() {
 
 async function open(n) {
   chosen = n;
-  $('popName').textContent = n + '-day average';
+  $('popName').textContent = label(n);
   $('popBody').textContent = 'Testing on BTC...';
   $('yes').disabled = true;
   $('pop').showModal();
   try {
-    const c = await getPrices();
+    const fast = (EXTRA[n] || {}).fast, c = await getPrices(fast ? '15m' : '1d');
     if (chosen !== n) return;
     const r = test(c, n);
-    const others = st.list.filter(x => x !== n).map(x => x + '-day: ' + test(c, x).rate.toFixed(0) + '%').join('<br>');
-    $('popBody').innerHTML = `Win rate: ${r.rate.toFixed(0)}%<br>Wins: ${r.wins} · Losses: ${r.losses}<br>
+    const others = st.list.filter(x => x !== n && !(EXTRA[x] || {}).fast === !fast).map(x => label(x) + ': ' + test(c, x).rate.toFixed(0) + '%').join('<br>');
+    $('popBody').innerHTML = `${EXTRA[n] ? EXTRA[n].text + '<br><br>' : ''}Win rate: ${r.rate.toFixed(0)}%<br>Wins: ${r.wins} · Losses: ${r.losses}<br>
       Total return: ${r.ret.toFixed(0)}%<br>
       Just buy and hold BTC: ${((c[c.length - 1] / c[199] * 0.999 - 1) * 100).toFixed(0)}%<br>Biggest drop: ${r.drop.toFixed(0)}%<br><br>
       <b>Other win rates</b><br>${others || 'None yet'}<br><br>
-      <span class="muted">Past BTC test over ${c.length - 200} days, 0.1% fee each trade side. Not a promise of future results.</span>`;
+      <span class="muted">Past BTC test over ${fast ? 'about ' + Math.round((c.length - 200) / 96) + ' days of 15-minute prices' : c.length - 200 + ' days'}, 0.1% fee each trade side. Not a promise of future results.</span>`;
     $('yes').disabled = false;
   } catch (e) { $('popBody').textContent = 'Could not get prices. Check your internet and try again.'; }
 }
@@ -609,7 +651,7 @@ function goodBackup(b) {
   const d = b && b.botData, t = b && b.strategies;
   return b.app === 'my-bot' && d && t && b.markets
     && nums(d.balances) && Number.isFinite(d.wins) && Number.isFinite(d.losses)
-    && nums(t.list) && Number.isFinite(t.pick)
+    && Array.isArray(t.list) && [...t.list, t.pick].every(x => Number.isFinite(x) || Object.keys(EXTRA).includes(x))
     && Array.isArray(b.markets.fav) && Array.isArray(b.markets.recent)
     && (d.trades || []).every(x => Number.isFinite(x.price) && (x.result == null || Number.isFinite(x.result)))
     && (d.myTrades || []).every(x => Number.isFinite(x.price) && (x.result == null || Number.isFinite(x.result)))
@@ -720,7 +762,7 @@ function candleCard(k) {
 }
 
 async function runCheck() {
-  const id = ++checkAsked, m = checkPick, n = st.pick;
+  const id = ++checkAsked, m = checkPick, n = EXTRA[st.pick] ? 150 : st.pick; // trend card needs an average
   $('checkList').innerHTML = '';
   CHECK.forEach(x => {
     const b = document.createElement('button');
