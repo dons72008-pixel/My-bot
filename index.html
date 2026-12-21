@@ -91,6 +91,7 @@ dialog{max-height:80vh}
     <div class="muted" id="cashLabel"></div>
     <div id="cash" style="font-size:28px;font-weight:600"></div>
     <div class="muted" id="botNote"></div>
+    <div class="muted" id="thrNote" style="margin-top:8px"></div>
   </section>
   <section class="card">
     <h2 id="meTitle">Your trades</h2>
@@ -279,6 +280,7 @@ function showBot() {
   document.getElementById('cashLabel').textContent = view + ' fake money balance';
   document.getElementById('cash').textContent = usd(worth(a));
   document.getElementById('botNote').textContent = data.on ? (notes[view] || 'Checking...') : 'Bot is off. It will not buy or sell.';
+  $e('thrNote').textContent = throttleText();
   const me = mineAcct(view);
   document.getElementById('meTitle').textContent = 'Your trades: ' + view;
   document.getElementById('meCash').textContent = usd(worth(me));
@@ -418,6 +420,24 @@ function signal(c, id, m) {
   return {buy: last > avg, sell: last < avg, why: `Last daily close ${f(last)} vs ${id}-day average ${f(avg)}.`};
 }
 
+// Risk throttle: smaller buys after losses, no new buys after a bad day
+const THROTTLE = {normal: 0.5, reduced: 0.25, losses: 3, dayStop: 3};
+function throttle() {
+  const eq = BOT.reduce((s, m) => s + worth(acct(m)), 0);
+  const day = new Date().toLocaleDateString('en-CA');
+  const t = data.thr || (data.thr = {streak: 0});
+  if (t.day !== day) { t.day = day; t.start = eq; t.paused = false; }
+  const down = Math.max(0, (t.start - eq) / t.start * 100);
+  if (down >= THROTTLE.dayStop) t.paused = true; // stays paused until tomorrow
+  const size = t.streak >= THROTTLE.losses ? THROTTLE.reduced : THROTTLE.normal;
+  return {size, paused: t.paused, down, streak: t.streak};
+}
+function throttleText() {
+  const t = throttle();
+  return t.paused ? `Risk throttle: no new buys until tomorrow (down ${THROTTLE.dayStop}% in a day). Selling still works.`
+    : `Risk throttle: next buy uses ${t.size * 100}% of the cash. Losses in a row: ${t.streak}. Down today: ${t.down.toFixed(1)}%.`;
+}
+
 // One check of every market with the selected strategy
 let checking = false, again = false;
 async function botCheck() {
@@ -437,17 +457,20 @@ async function botCheck() {
         const a = acct(m);
         a.price = price;
         data.trades = data.trades || [];
-        if (x.open && !a.coins && s.buy) {
-          a.spent = a.cash;
+        const risk = throttle();
+        if (x.open && !a.coins && s.buy && !risk.paused && a.cash > 0) {
+          a.spent = a.cash * risk.size;
           a.coins = a.spent * 0.999 / price;
           a.entry = price;
-          a.cash = 0;
+          a.cash -= a.spent;
           data.trades.push({time, at: Date.now(), market: m, side: 'BUY', price,
-            why: `${label(id)}: ${s.why}`});
+            why: `${label(id)}: ${s.why} Used ${risk.size * 100}% of the cash.`});
         } else if (x.open && a.coins && s.sell) {
-          a.cash = a.coins * price * 0.999;
-          const result = a.cash - a.spent;
+          const got = a.coins * price * 0.999;
+          a.cash += got;
+          const result = got - a.spent;
           result > 0 ? data.wins++ : data.losses++;
+          data.thr.streak = result > 0 ? 0 : data.thr.streak + 1;
           if (!data.balances.length) data.balances.push(1000);
           data.balances.push(data.balances[data.balances.length - 1] + result);
           a.coins = 0;
@@ -624,7 +647,7 @@ async function open(n) {
       Total return: ${r.ret.toFixed(0)}%<br>
       Just buy and hold BTC: ${((c[c.length - 1] / c[199] * 0.999 - 1) * 100).toFixed(0)}%<br>Biggest drop: ${r.drop.toFixed(0)}%<br><br>
       <b>Other win rates</b><br>${others || 'None yet'}<br><br>
-      <span class="muted">Past BTC test over ${fast ? 'about ' + Math.round((c.length - 200) / 96) + ' days of 15-minute prices' : c.length - 200 + ' days'}, 0.1% fee each trade side. Not a promise of future results.</span>`;
+      <span class="muted">Past BTC test over ${fast ? 'about ' + Math.round((c.length - 200) / 96) + ' days of 15-minute prices' : c.length - 200 + ' days'}, 0.1% fee each trade side. This test uses all the cash on every buy, without the risk throttle. Not a promise of future results.</span>`;
     $('yes').disabled = false;
   } catch (e) { $('popBody').textContent = 'Could not get prices. Check your internet and try again.'; }
 }
@@ -814,9 +837,71 @@ async function runCheck() {
 
     const mine_ = (data.trades || []).filter(t => (t.market || 'BTC') === m && t.result != null);
     const lost = mine_.filter(t => t.result <= 0).length;
+    if (CHECK.indexOf(m) < 6) html += await bookCards(m);
+    if (id !== checkAsked) return;
+
     html += card('Your bot here', mine_.length ? `${mine_.length} finished paper trades, ${lost} lost.` : 'No finished paper trades yet.');
     $('report').innerHTML = html;
   } catch (e) { if (id === checkAsked) $('report').innerHTML = card(m, 'Could not get prices. Check your internet and tap the market again.'); }
+}
+
+// Order book for the crypto markets: where orders wait, and what a big buy would cost
+const bar = (label, value, share, color) => `<div class="row muted" style="gap:8px"><span style="flex:0 0 38%">${label}</span><div style="flex:1"><div style="width:${Math.max(1, Math.min(100, share * 100))}%;height:10px;border-radius:5px;background:${color}"></div></div><span style="flex:0 0 26%;text-align:right">${value}</span></div>`;
+const short = v => '$' + (v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'K' : Math.round(v));
+
+async function bookCards(m) {
+  const card = (title, body) => `<section class="card"><h2>${title}</h2>${body}</section>`;
+  try {
+    const b = await getJson('https://data-api.binance.vision/api/v3/depth?symbol=' + m + 'USDT&limit=5000');
+    const bids = b.bids.map(x => [+x[0], +x[1]]), asks = b.asks.map(x => [+x[0], +x[1]]);
+    const mid = (bids[0][0] + asks[0][0]) / 2;
+    // show only the distance that both sides of the list cover
+    const span = Math.min(mid - bids[bids.length - 1][0], asks[asks.length - 1][0] - mid);
+    const STEPS = 6, step = span / STEPS;
+    const bucket = side => {
+      const sum = Array(STEPS).fill(0);
+      side.forEach(([p, q]) => { const d = Math.abs(p - mid); if (d <= span) sum[Math.min(STEPS - 1, Math.floor(d / step))] += p * q; });
+      return sum;
+    };
+    const buy = bucket(bids), sell = bucket(asks), top = Math.max(...buy, ...sell) || 1;
+    const pct = i => ((i + 1) * step / mid * 100).toFixed(2) + '%';
+    let map = '';
+    for (let i = STEPS - 1; i >= 0; i--) map += bar('+' + pct(i), short(sell[i]), sell[i] / top, '#f28b82');
+    map += '<div class="muted" style="text-align:center">price now</div>';
+    for (let i = 0; i < STEPS; i++) map += bar('-' + pct(i), short(buy[i]), buy[i] / top, '#81c995');
+    map += '<div class="muted" style="margin-top:8px">Red: sell orders waiting above. Green: buy orders waiting below. One exchange (Binance) at this moment, and only close to the price. Orders can be pulled at any time.</div>';
+
+    const rows = [1000, 10000, 100000, 1000000].map(usdSize => {
+      let left = usdSize, coins = 0;
+      for (const [p, q] of asks) { const take = Math.min(left, p * q); coins += take / p; left -= take; if (left <= 0) break; }
+      return {usdSize, worse: left > 0 ? null : (usdSize / coins / mid - 1) * 100};
+    });
+    const most = Math.max(...rows.map(r => r.worse || 0)) || 1;
+    const curve = rows.map(r => r.worse == null ? bar(short(r.usdSize) + ' buy', 'too big', 1, '#fdd663')
+      : bar(short(r.usdSize) + ' buy', r.worse.toFixed(3) + '%', r.worse / most, '#8ab4f8')).join('') +
+      '<div class="muted" style="margin-top:8px">How much worse than the middle price a buy of each size would fill, before fees.</div>';
+    return card('Liquidity map', map) + card('Impact curve', curve);
+  } catch (e) { return card('Liquidity map', 'Could not get the order book. Tap the market again.'); }
+}
+
+// Impact curve for a Solana token: sell price quotes only, nothing is sold or signed
+async function tokenImpact(mint, px, decimals, out) {
+  const rows = [];
+  for (const size of [10, 100, 1000]) {
+    out.innerHTML = rows.join('') + `<div class="muted">Asking for a $${size} sell price...</div>`;
+    await wait(2500);
+    if (!out.isConnected) return;
+    try {
+      const amount = BigInt(Math.round(size / px * 1e6)) * 10n ** BigInt(decimals) / 1000000n;
+      const q = await getJson(`https://api.jup.ag/swap/v2/order?inputMint=${mint}&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&amount=${amount}`);
+      const back = +q.outAmount / 1e6; // USDC has 6 decimals
+      if (!(back > 0)) throw Error();
+      const lost = Math.max(0, (1 - back / size) * 100);
+      rows.push(bar('Sell $' + size, '$' + back.toFixed(2) + ' back', lost / 100, lost < 3 ? '#81c995' : lost < 10 ? '#fdd663' : '#f28b82') +
+        `<div class="muted" style="margin-bottom:6px">About ${lost.toFixed(1)}% lost against the market price.</div>`);
+    } catch (e) { rows.push(`<div class="muted">Sell $${size}: no price came back.</div>`); }
+  }
+  out.innerHTML = rows.join('') + '<div class="muted">A longer bar means more lost. Prices change quickly.</div>';
 }
 
 // Token safety: read-only look-ups for one Solana mint. The limits are untested starting points.
@@ -896,6 +981,10 @@ $('safe').onclick = async () => {
   out.innerHTML = (token || pair ? `<b>${esc(token?.symbol || pair.baseToken.symbol)}</b><br>` : '') +
     `<div style="font-size:24px;font-weight:600;color:${verdict[1]}">${verdict[0]}</div><div class="muted">${verdict[2]}</div><br>` +
     rows.map(r => mark[r.state] + r.text).join('<br>');
+  if (px > 0 && token?.decimals != null) {
+    out.insertAdjacentHTML('beforeend', '<br><button class="btn" id="impact" style="margin-top:10px">Show impact curve</button><div id="impactOut" style="margin-top:10px"></div>');
+    $('impact').onclick = () => { $('impact').disabled = true; tokenImpact(mint, px, token.decimals, $('impactOut')); };
+  }
   $('safe').disabled = false;
 };
 
